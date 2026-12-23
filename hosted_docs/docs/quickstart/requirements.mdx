@@ -13,7 +13,7 @@ The **operator host** runs `noca`, the OpenShell gateway, agent sandboxes, and t
 | --- | --- |
 | Linux amd64 or arm64 | Matching Linux CLI; a running systemd user manager and user D-Bus session accessible through `systemctl --user`. |
 | macOS Apple Silicon (arm64) | Native arm64 CLI; a logged-in user with a launchd `gui/<uid>` domain. Run gateway commands as that user. |
-| Windows through WSL2 | Linux CLI inside WSL2, systemd enabled, a working user service manager, and access to a Linux Docker engine through a Unix socket. WSL2 is the operator environment; controlling a Windows desktop requires separate Windows target setup. |
+| Windows through WSL2 | Linux CLI inside WSL2, systemd enabled, a working user service manager, and access to a Linux Docker engine through a Unix socket. The current managed operator path on Windows uses WSL2; register signed Windows controllers over SSH to control the logged-in Windows desktop. |
 
 Run gateway, router, and sandbox commands as the same operator user, with a writable `~/.noca` directory and permission to access the Docker socket. These commands use that user's service manager and state. Reserve sudo for target prerequisite installation where specified below.
 
@@ -83,7 +83,7 @@ Use a controller package built for the **target's** operating system and CPU arc
 | --- | --- |
 | Managed Multipass VM | `vm create` provisions Ubuntu 24.04, Xfce, and a virtual X11 desktop with remote viewing. The guest must complete desktop/controller setup before tasks run. |
 | Existing Linux | A running X11 desktop accessible to the controller user, its actual `DISPLAY`, readable X authority, and the interactive user's `DBUS_SESSION_BUS_ADDRESS`. Semantic control requires a reachable AT-SPI registry and AT-SPI 2.0/GObject bindings. Visual capture and input require X11; a Wayland-only session does not provide that path. |
-| Windows amd64 | A logged-in, unlocked interactive desktop, with controllers launched for that user. An SSH server session or Windows service in Session 0 cannot supply the interactive desktop. Secure desktops and higher-integrity applications restrict capture/input. |
+| Windows amd64 | A logged-in, unlocked interactive desktop, with controllers launched for that user. An SSH server session or Windows service in Session 0 cannot supply the interactive desktop. Secure desktops and higher-integrity applications restrict capture/input. For a WSL2 operator, enable Windows OpenSSH Server for registration and allow the sandbox to reach controller ports 8000–8002 through Windows Firewall. |
 | macOS arm64 | A logged-in, unlocked Aqua session. Grant Screen Recording and Accessibility to the actual installed `computer_controller` executable under System Settings → Privacy & Security, then restart the controllers. A development Python process has a different permission identity. |
 
 Keep the interactive session and display available for the duration of desktop tasks. Logout, screen locking, or a remote-desktop disconnect that removes the display can prevent capture or input. Check computer readiness and capture an observation after setup; SSH connectivity and web-service liveness test different layers.
@@ -101,7 +101,7 @@ Browser setup needs access to the target's package repositories or browser downl
 
 | Registration path | Prerequisites |
 | --- | --- |
-| Remote `vm add` | Reachable SSH server (default TCP 22), username, and password authentication. Use the account that owns the desktop session. Windows setup needs PowerShell, `curl.exe`, write access to its service/browser installation directories, and permission to register an interactive scheduled task for that user. macOS must allow Remote Login for the selected user. |
+| Remote `vm add` | Reachable SSH server (default TCP 22), username, and password authentication. Use the account that owns the desktop session. Windows targets need OpenSSH Server, PowerShell, `curl.exe`, write access to service/browser installation directories, and permission to register an interactive scheduled task for that user. macOS must allow Remote Login for the selected user. |
 | `vm add local` | Run as the current desktop user. Linux host prerequisite installation uses `sudo -n`; establish the required sudo access before setup. macOS setup runs without sudo. Local registration does not configure SSH/SFTP transport. |
 | `vm create` | Working Multipass on the operator host, access to guest images/packages, and the host virtualization support required by Multipass. |
 

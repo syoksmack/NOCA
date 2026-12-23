@@ -1,8 +1,10 @@
 ## Run your first NOCA task
 
-Set up NOCA, connect an agent to an Ubuntu desktop, and ask it to describe what it sees. You will then inspect the answer and the recorded actions behind it.
+Set up NOCA, connect an agent to a desktop, and ask it to describe what it sees. On Windows, the operator runs inside WSL2 while the target can be the logged-in Windows desktop itself. You will then inspect the answer and recorded actions.
 
 Choose your operating system for setup, then follow the shared instructions to run your first task. Keep the same Bash terminal open throughout. Your model provider may charge for API requests.
+
+On Linux or WSL2, `noca init` can configure protected credentials, model routes, the router, gateway, target, and linked sandbox. It saves setup choices under `~/.noca/init-state.json` without storing the API key there. On WSL2, it registers the Windows desktop over SSH; on Linux, it can register the local desktop or an SSH target. Rerun `noca init` after an interruption to continue from existing state. Existing routes are kept; conflicting routes must be updated explicitly. Use the steps below when you prefer manual setup or run on macOS.
 
 ## Setup
 
@@ -120,7 +122,7 @@ Next, [install the CLI and start the gateway](#install-the-cli-and-start-the-gat
 
 #### Windows (WSL2) setup
 
-Run the Linux CLI inside Ubuntu on WSL2 and use a separate, existing Ubuntu desktop as the target. This path registers that desktop over SSH; it does not create a Multipass VM inside WSL2.
+Run the Linux CLI inside Ubuntu on WSL2. You can use the logged-in Windows desktop as the target, or register an existing Ubuntu desktop. The Windows target path avoids setting up a second desktop VM; it registers the Windows machine over SSH.
 
 1. **Install WSL2 if needed.**
 
@@ -158,11 +160,33 @@ Run the Linux CLI inside Ubuntu on WSL2 and use a separate, existing Ubuntu desk
 
    Use your actual socket path if it differs. No output is expected. If Cosign is installed outside `/usr/bin`, `/usr/local/bin`, or `/opt/homebrew/bin`, set `NOCA_COSIGN_BIN` to its absolute executable path as shown in the Linux setup.
 
-5. **Prepare an existing desktop target.**
+5. **Prepare the target desktop.**
 
-   Use an SSH-accessible Ubuntu desktop with an active X11 session, password authentication and sudo access for controller installation. Both the WSL2 host and the agent sandbox must be able to reach the target's controller ports: 8000, 8001 and 8002.
+   **To control this Windows desktop:** keep its interactive user signed in and unlocked. In PowerShell opened as administrator, install and start the Windows OpenSSH server:
 
-   Registration installs the controllers, but does not install a desktop environment or a VNC viewer. Keep the desktop accessible through its physical display or an existing remote-desktop connection. See the [existing-target requirements](https://github.com/NVIDIA/NOCA/blob/main/hosted_docs/docs/docs/vm-byovm.mdx#desktop-requirements).
+   ```powershell
+   Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+   Set-Service sshd -StartupType Automatic
+   Start-Service sshd
+   Get-Service sshd
+   ```
+
+   Confirm the service is running and password authentication is enabled for the Windows account that owns the desktop. Check that the OpenSSH firewall rule is enabled and allow inbound SSH from WSL. Use a Windows host address reachable from both WSL and the agent sandbox; under WSL2 NAT, the default route gateway is usually the Windows host:
+
+   ```powershell
+   Get-NetFirewallRule -Name OpenSSH-Server-In-TCP
+   Enable-NetFirewallRule -Name OpenSSH-Server-In-TCP
+   ```
+
+   ```bash
+   ip route show default
+   ```
+
+   Keep the Windows session signed in while the agent runs. After registration, allow the linked sandbox to reach the Windows target on controller ports 8000, 8001 and 8002 through the Windows firewall. WSL2 networking mode and firewall policy vary by machine; see [Microsoft's WSL networking guide](https://learn.microsoft.com/windows/wsl/networking) if the target address or ports are unreachable.
+
+   **To use an existing Ubuntu desktop instead:** use an SSH-accessible Ubuntu desktop with an active X11 session, password authentication and sudo access for controller installation. Both WSL2 and the agent sandbox must be able to reach controller ports 8000, 8001 and 8002.
+
+   Registration installs controllers, but does not install a desktop environment or a VNC viewer. See [target desktop requirements](/docs/docs/vm-byovm#desktop-requirements).
 
 6. **Run each check and compare its output.**
 
@@ -309,13 +333,13 @@ Use `noca` to manage agents from your terminal. The OpenShell gateway starts and
 
    Creation provisions an Ubuntu 24.04 desktop and installs the target controllers. The VM list should include the new target.
 
-   **Windows (WSL2):** Register the existing desktop prepared during WSL2 setup. Run this command by itself:
+   **Windows (WSL2):** Register the Windows desktop or existing Ubuntu target prepared during WSL2 setup. Run this command by itself:
 
    ```bash
    noca vm add --service-tag "$NOCA_TAG"
    ```
 
-   At the prompts, choose `byovm`, enter an unused target name, and supply the desktop's SSH address, port, username and password. Use the account that owns its graphical session. Wait for registration to finish, then check the target list:
+   At the prompts, choose `byovm`, enter an unused target name, and supply the target's SSH address, port, username and password. For the Windows desktop, use the Windows account that owns the interactive session. Wait for registration to finish, then check the target list:
 
    ```bash
    noca vm list
@@ -327,7 +351,7 @@ Use `noca` to manage agents from your terminal. The OpenShell gateway starts and
 
    **macOS/Linux:** Open the printed **View desktop** URL to see the desktop the agent will observe. Keep that desktop session available.
 
-   **Windows (WSL2):** View the registered machine through its physical display or existing remote-desktop connection. Registration does not print a **View desktop** URL or create a noVNC tunnel. Keep its X11 session available.
+   **Windows (WSL2):** The registered Windows desktop is the Windows machine itself. Keep its user signed in and unlocked. Registration does not print a **View desktop** URL or create a noVNC tunnel. For an Ubuntu target, keep its X11 session available through its physical display or existing remote-desktop connection.
 
 3. **Enter the target name and check its services.**
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/NVIDIA/NOCA/internal/credentials"
 	"github.com/NVIDIA/NOCA/internal/router"
+	"github.com/spf13/cobra"
 )
 
 type putBackend struct{ value []byte }
@@ -20,6 +21,61 @@ func (*putBackend) Probe(context.Context) error { return nil }
 func (b *putBackend) Create(_ context.Context, _ string, value []byte) error {
 	b.value = append([]byte(nil), value...)
 	return nil
+}
+
+func TestCredentialDiagnosisExplainsLockedSecretService(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/test-bus")
+	command := &cobra.Command{}
+	var output bytes.Buffer
+	command.SetOut(&output)
+	err := writeCredentialDiagnosis(command, "secret-service", credentials.ErrLocked)
+	if err == nil || !strings.Contains(err.Error(), "Unlock the default keyring") {
+		t.Fatalf("unexpected diagnosis error: %v", err)
+	}
+	var report map[string]string
+	if json.Unmarshal(output.Bytes(), &report) != nil || report["status"] != "error" || !strings.Contains(report["reason"], "locked") {
+		t.Fatalf("unexpected diagnosis report: %s", output.String())
+	}
+}
+
+func TestCredentialDiagnosisIdentifiesMissingSessionBus(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	command := &cobra.Command{}
+	var output bytes.Buffer
+	command.SetOut(&output)
+	_ = writeCredentialDiagnosis(command, "secret-service", credentials.ErrUnavailable)
+	if !strings.Contains(output.String(), "DBUS_SESSION_BUS_ADDRESS is missing") {
+		t.Fatalf("missing session bus was not explained: %s", output.String())
+	}
+}
+
+func TestCredentialDiagnosisDistinguishesMissingDefaultCollection(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/test-bus")
+	command := &cobra.Command{}
+	var output bytes.Buffer
+	command.SetOut(&output)
+	_ = writeCredentialDiagnosis(command, "secret-service", credentials.ErrMissing)
+	if !strings.Contains(output.String(), "Secret Service has no default collection") {
+		t.Fatalf("missing collection was not explained: %s", output.String())
+	}
+}
+
+func TestSystemdCredentialVersionParsing(t *testing.T) {
+	for _, sample := range []struct {
+		output string
+		want   int
+	}{
+		{"systemd 256 (256.1-1)", 256},
+		{"systemd 255 (255.4-1ubuntu8)", 255},
+	} {
+		version, err := parseSystemdCredentialVersion([]byte(sample.output))
+		if err != nil || version != sample.want {
+			t.Fatalf("parse %q = %d, %v", sample.output, version, err)
+		}
+	}
+	if _, err := parseSystemdCredentialVersion([]byte("unexpected output")); err == nil {
+		t.Fatal("invalid systemd version output accepted")
+	}
 }
 func (b *putBackend) Read(context.Context, string) ([]byte, error) { return b.value, nil }
 func (*putBackend) Delete(context.Context, string) error           { return nil }

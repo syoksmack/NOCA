@@ -10,14 +10,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/NVIDIA/NOCA/internal/credentials"
 	"github.com/NVIDIA/NOCA/internal/managedgateway"
 	"github.com/NVIDIA/NOCA/internal/vm"
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
-	"os"
 )
 
 func init() {
@@ -28,10 +30,15 @@ func init() {
 	configure := newCredentialConfigureCommand(store)
 	command.AddCommand(configure)
 	command.AddCommand(&cobra.Command{Use: "doctor", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		if err := store().Probe(cmd.Context()); err != nil {
-			return err
+		current := store()
+		cfg, err := current.Configuration()
+		if err != nil {
+			return writeCredentialDiagnosis(cmd, "", err)
 		}
-		_, err := fmt.Fprintln(cmd.OutOrStdout(), `{"status":"ready"}`)
+		if err := current.Probe(cmd.Context()); err != nil {
+			return writeCredentialDiagnosis(cmd, cfg.Backend, err)
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), `{"status":"ready"}`)
 		return err
 	}})
 	put := newCredentialPutCommand(store)
@@ -63,6 +70,67 @@ func init() {
 		}
 	}
 	rootCmd.AddCommand(command)
+}
+
+// writeCredentialDiagnosis gives safe, host-specific recovery guidance without
+// exposing backend output, which may contain sensitive implementation details.
+func writeCredentialDiagnosis(cmd *cobra.Command, backend string, cause error) error {
+	reason, next := "The credential backend check failed.", "Run noca credentials configure --backend secret-service or --backend systemd, then retry."
+	switch {
+	case backend == "" && errors.Is(cause, credentials.ErrMissing):
+		reason, next = "No credential store is configured.", "Run noca credentials configure --backend secret-service (desktop session) or --backend systemd (supported headless host)."
+	case backend == "secret-service" && os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "":
+		reason, next = "DBUS_SESSION_BUS_ADDRESS is missing, so NOCA cannot reach the user keyring.", "Run NOCA from the logged-in desktop user's session. For a headless host, configure the systemd backend if systemd-creds --user is supported."
+	case backend == "secret-service" && errors.Is(cause, credentials.ErrMissing):
+		reason, next = "Secret Service has no default collection.", "Create a default collection in your desktop keyring settings, unlock it, then rerun noca credentials doctor."
+	case backend == "secret-service" && errors.Is(cause, credentials.ErrLocked):
+		reason, next = "The default Secret Service collection is locked.", "Unlock the default keyring in the desktop session, then rerun noca credentials doctor."
+	case backend == "secret-service" && errors.Is(cause, credentials.ErrUnavailable):
+		reason, next = "The Secret Service is unavailable on the user session bus.", "Start or sign in to a desktop session with a Secret Service provider, then retry. On a headless host, use the systemd backend if supported."
+	case errors.Is(cause, credentials.ErrDenied):
+		reason, next = "The credential backend denied access.", "Run NOCA as the account that owns the credential store and keyring; do not use sudo."
+	case errors.Is(cause, credentials.ErrCorrupt):
+		reason, next = "Credential store data failed validation.", "Inspect the credential store with noca credentials inspect before changing or migrating it."
+	case backend == "systemd" && os.Geteuid() != 0:
+		if version, ok := systemdCredentialVersion(); !ok {
+			reason, next = "systemd-creds is missing or its version could not be read.", "Install a systemd version that supports systemd-creds --user (version 256 or newer), then rerun noca credentials doctor."
+		} else if version < 256 {
+			reason, next = fmt.Sprintf("systemd %d does not support user-scoped systemd-creds; NOCA needs version 256 or newer.", version), "Upgrade systemd to version 256 or newer, or use the Secret Service backend from an unlocked desktop session."
+		} else {
+			reason, next = "systemd-creds --user is present, but its encryption/decryption check failed.", "Check that this account has a working systemd user manager and OS-managed credential keys, then rerun noca credentials doctor."
+		}
+	}
+	if backend == "" {
+		backend = "unconfigured"
+	}
+	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"status": "error", "backend": backend, "reason": reason, "next_step": next}); err != nil {
+		return err
+	}
+	return errors.New(reason + " " + next)
+}
+
+// systemdCredentialVersion returns the major version from systemd-creds output.
+func systemdCredentialVersion() (int, bool) {
+	path, err := exec.LookPath("systemd-creds")
+	if err != nil {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return 0, false
+	}
+	version, err := parseSystemdCredentialVersion(output)
+	return version, err == nil
+}
+
+func parseSystemdCredentialVersion(output []byte) (int, error) {
+	var version int
+	if _, err := fmt.Fscanf(bytes.NewReader(output), "systemd %d", &version); err != nil || version < 1 {
+		return 0, errors.New("invalid systemd version")
+	}
+	return version, nil
 }
 
 func migrateOwnedCredentials(ctx context.Context, store *credentials.Store, agentConfig string) error {
